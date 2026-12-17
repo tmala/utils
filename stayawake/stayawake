@@ -5,7 +5,8 @@ usage() {
   cat <<'EOF'
 Bruk: stayawake [-h timer] [-m minutter] [-s sekunder]
 
-Holder macOS-systemet våkent med caffeinate (-i) og viser nedtelling (hh:mm).
+Holder macOS-systemet våkent med caffeinate (-i).
+Uten tidsargumenter holdes systemet våkent til du avbryter med Ctrl+C (teller oppover).
 
 Alternativer:
   -h <timer>     Antall timer (støtter desimaltall, f.eks. 1.5)
@@ -14,6 +15,7 @@ Alternativer:
   --help         Vis denne hjelpeteksten
 
 Eksempler:
+  stayawake
   stayawake -h 4
   stayawake -h 1 -m 30
   stayawake -m 45
@@ -25,11 +27,7 @@ if ! command -v caffeinate >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$#" -eq 0 ]; then
-  usage >&2
-  exit 1
-fi
-
+has_duration=0
 hours="0"
 minutes="0"
 seconds="0"
@@ -39,16 +37,19 @@ while [ "$#" -gt 0 ]; do
     -h)
       [ "$#" -ge 2 ] || { echo "Feil: -h krever en verdi." >&2; exit 1; }
       hours="$2"
+      has_duration=1
       shift 2
       ;;
     -m)
       [ "$#" -ge 2 ] || { echo "Feil: -m krever en verdi." >&2; exit 1; }
       minutes="$2"
+      has_duration=1
       shift 2
       ;;
     -s)
       [ "$#" -ge 2 ] || { echo "Feil: -s krever en verdi." >&2; exit 1; }
       seconds="$2"
+      has_duration=1
       shift 2
       ;;
     --help|-\?)
@@ -63,25 +64,28 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-total_seconds=$(awk -v h="$hours" -v m="$minutes" -v s="$seconds" '
-  function is_nonneg_num(v) {
-    return v ~ /^[0-9]+(\.[0-9]+)?$/
-  }
-  BEGIN {
-    if (!is_nonneg_num(h) || !is_nonneg_num(m) || !is_nonneg_num(s)) {
-      exit 2
+total_seconds=0
+if [ "$has_duration" -eq 1 ]; then
+  total_seconds=$(awk -v h="$hours" -v m="$minutes" -v s="$seconds" '
+    function is_nonneg_num(v) {
+      return v ~ /^[0-9]+(\.[0-9]+)?$/
     }
-    total = int(h * 3600 + m * 60 + s + 0.5)
-    print total
+    BEGIN {
+      if (!is_nonneg_num(h) || !is_nonneg_num(m) || !is_nonneg_num(s)) {
+        exit 2
+      }
+      total = int(h * 3600 + m * 60 + s + 0.5)
+      print total
+    }
+  ') || {
+    echo "Feil: ugyldig tidsverdi. Bruk positive tall (f.eks. 4 eller 1.5)." >&2
+    exit 1
   }
-') || {
-  echo "Feil: ugyldig tidsverdi. Bruk positive tall (f.eks. 4 eller 1.5)." >&2
-  exit 1
-}
 
-if [ "$total_seconds" -le 0 ]; then
-  echo "Feil: total tid må være større enn 0 sekunder." >&2
-  exit 1
+  if [ "$total_seconds" -le 0 ]; then
+    echo "Feil: total tid må være større enn 0 sekunder." >&2
+    exit 1
+  fi
 fi
 
 caffeinate_pid=""
@@ -104,26 +108,45 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal INT TERM
 
-caffeinate -i -t "$total_seconds" &
-caffeinate_pid=$!
+if [ "$has_duration" -eq 1 ]; then
+  caffeinate -i -t "$total_seconds" &
+  caffeinate_pid=$!
 
-end_time=$(( $(date +%s) + total_seconds ))
+  end_time=$(( $(date +%s) + total_seconds ))
 
-while kill -0 "$caffeinate_pid" 2>/dev/null; do
-  now=$(date +%s)
-  remaining=$(( end_time - now ))
+  while kill -0 "$caffeinate_pid" 2>/dev/null; do
+    now=$(date +%s)
+    remaining=$(( end_time - now ))
 
-  if [ "$remaining" -le 0 ]; then
-    break
-  fi
+    if [ "$remaining" -le 0 ]; then
+      break
+    fi
 
-  total_mins=$(( remaining / 60 ))
-  hh=$(( total_mins / 60 ))
-  mm=$(( total_mins % 60 ))
+    total_mins=$(( remaining / 60 ))
+    hh=$(( total_mins / 60 ))
+    mm=$(( total_mins % 60 ))
 
-  printf "\rHolder systemet våkent — gjenstår %02d:%02d " "$hh" "$mm"
-  sleep 1
-done
+    printf "\rHolder systemet våkent — gjenstår %02d:%02d " "$hh" "$mm"
+    sleep 1
+  done
+else
+  caffeinate -i &
+  caffeinate_pid=$!
+
+  start_time=$(date +%s)
+
+  while kill -0 "$caffeinate_pid" 2>/dev/null; do
+    now=$(date +%s)
+    elapsed=$(( now - start_time ))
+
+    total_mins=$(( elapsed / 60 ))
+    hh=$(( total_mins / 60 ))
+    mm=$(( total_mins % 60 ))
+
+    printf "\rHolder systemet våkent — aktiv i %02d:%02d (Ctrl+C for å stoppe) " "$hh" "$mm"
+    sleep 1
+  done
+fi
 
 wait "$caffeinate_pid" 2>/dev/null || true
 caffeinate_pid=""

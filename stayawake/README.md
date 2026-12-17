@@ -4,6 +4,14 @@ Et lite shell-verktøy for macOS som bruker `caffeinate -i` til å hindre at sys
 
 ## Bruk
 
+Uten tidsargumenter holdes systemet våkent helt til du avbryter med `Ctrl+C`, og tiden telles oppover (`hh:mm`):
+
+```sh
+stayawake
+```
+
+Med tidsargumenter vises en nedtelling (`hh:mm`):
+
 ```sh
 stayawake -h 4
 ```
