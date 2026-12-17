@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Bruk: stayawake [-h timer] [-m minutter] [-s sekunder]
+
+Holder macOS-systemet våkent med caffeinate (-i) og viser nedtelling (hh:mm).
+
+Alternativer:
+  -h <timer>     Antall timer (støtter desimaltall, f.eks. 1.5)
+  -m <minutter>  Antall minutter (støtter desimaltall)
+  -s <sekunder>  Antall sekunder
+  --help         Vis denne hjelpeteksten
+
+Eksempler:
+  stayawake -h 4
+  stayawake -h 1 -m 30
+  stayawake -m 45
+EOF
+}
+
+if ! command -v caffeinate >/dev/null 2>&1; then
+  echo "Feil: finner ikke 'caffeinate' (kun støttet på macOS)." >&2
+  exit 1
+fi
+
+if [ "$#" -eq 0 ]; then
+  usage >&2
+  exit 1
+fi
+
+hours="0"
+minutes="0"
+seconds="0"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h)
+      [ "$#" -ge 2 ] || { echo "Feil: -h krever en verdi." >&2; exit 1; }
+      hours="$2"
+      shift 2
+      ;;
+    -m)
+      [ "$#" -ge 2 ] || { echo "Feil: -m krever en verdi." >&2; exit 1; }
+      minutes="$2"
+      shift 2
+      ;;
+    -s)
+      [ "$#" -ge 2 ] || { echo "Feil: -s krever en verdi." >&2; exit 1; }
+      seconds="$2"
+      shift 2
+      ;;
+    --help|-\?)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Feil: ukjent argument '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+total_seconds=$(awk -v h="$hours" -v m="$minutes" -v s="$seconds" '
+  function is_nonneg_num(v) {
+    return v ~ /^[0-9]+(\.[0-9]+)?$/
+  }
+  BEGIN {
+    if (!is_nonneg_num(h) || !is_nonneg_num(m) || !is_nonneg_num(s)) {
+      exit 2
+    }
+    total = int(h * 3600 + m * 60 + s + 0.5)
+    print total
+  }
+') || {
+  echo "Feil: ugyldig tidsverdi. Bruk positive tall (f.eks. 4 eller 1.5)." >&2
+  exit 1
+}
+
+if [ "$total_seconds" -le 0 ]; then
+  echo "Feil: total tid må være større enn 0 sekunder." >&2
+  exit 1
+fi
+
+caffeinate_pid=""
+interrupted=0
+
+cleanup() {
+  if [ -n "$caffeinate_pid" ] && kill -0 "$caffeinate_pid" 2>/dev/null; then
+    kill "$caffeinate_pid" 2>/dev/null || true
+    wait "$caffeinate_pid" 2>/dev/null || true
+  fi
+}
+
+on_signal() {
+  interrupted=1
+  cleanup
+  printf "\r%-50s\n" "Avbrutt. Systemet kan gå i dvale igjen."
+  exit 130
+}
+
+trap cleanup EXIT
+trap on_signal INT TERM
+
+caffeinate -i -t "$total_seconds" &
+caffeinate_pid=$!
+
+end_time=$(( $(date +%s) + total_seconds ))
+
+while kill -0 "$caffeinate_pid" 2>/dev/null; do
+  now=$(date +%s)
+  remaining=$(( end_time - now ))
+
+  if [ "$remaining" -le 0 ]; then
+    break
+  fi
+
+  total_mins=$(( remaining / 60 ))
+  hh=$(( total_mins / 60 ))
+  mm=$(( total_mins % 60 ))
+
+  printf "\rHolder systemet våkent — gjenstår %02d:%02d " "$hh" "$mm"
+  sleep 1
+done
+
+wait "$caffeinate_pid" 2>/dev/null || true
+caffeinate_pid=""
+
+if [ "$interrupted" -eq 0 ]; then
+  printf "\r%-50s\n" "Ferdig! Tiden er ute."
+fi
