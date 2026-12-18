@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Bruk: diskusage [-n antall] [-a] [sti]
+
+Beregner diskbruk (du -sh) for filer og undermapper sortert etter størrelse,
+og viser fremdrift og spinner i terminalen mens skanningen pågår.
+
+Alternativer:
+  -n <antall>  Maks antall linjer som vises (standard: 50)
+  -a           Inkluder skjulte filer og mapper (dotfiles)
+  --help       Vis denne hjelpeteksten
+
+Eksempler:
+  diskusage
+  diskusage -n 20
+  diskusage -a ~/Projects
+EOF
+}
+
+limit=50
+include_hidden=0
+target_dir="."
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -n)
+      [ "$#" -ge 2 ] || { echo "Feil: -n krever et tall." >&2; exit 1; }
+      limit="$2"
+      shift 2
+      ;;
+    -a)
+      include_hidden=1
+      shift
+      ;;
+    --help|-\?)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Feil: ukjent flagg '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      target_dir="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$limit" in
+  ''|*[!0-9]*)
+    echo "Feil: -n må være et positivt heltall." >&2
+    exit 1
+    ;;
+esac
+
+if [ "$limit" -le 0 ]; then
+  echo "Feil: -n må være større enn 0." >&2
+  exit 1
+fi
+
+if [ ! -d "$target_dir" ]; then
+  echo "Feil: '$target_dir' er ikke en gyldig mappe." >&2
+  exit 1
+fi
+
+items=()
+while IFS= read -r -d '' entry; do
+  items+=("$entry")
+done < <(
+  if [ "$include_hidden" -eq 1 ]; then
+    find "$target_dir" -maxdepth 1 -mindepth 1 -print0 2>/dev/null | sort -z
+  else
+    find "$target_dir" -maxdepth 1 -mindepth 1 -not -name '.*' -print0 2>/dev/null | sort -z
+  fi
+)
+
+total=${#items[@]}
+if [ "$total" -eq 0 ]; then
+  echo "Ingen filer eller mapper funnet i '$target_dir'." >&2
+  exit 0
+fi
+
+tmp_results=$(mktemp)
+du_pid=""
+interrupted=0
+
+cleanup() {
+  if [ -n "$du_pid" ] && kill -0 "$du_pid" 2>/dev/null; then
+    kill "$du_pid" 2>/dev/null || true
+    wait "$du_pid" 2>/dev/null || true
+  fi
+  rm -f "$tmp_results"
+}
+
+on_signal() {
+  interrupted=1
+  cleanup
+  if [ -t 2 ]; then
+    printf "\r\033[K" >&2
+  fi
+  echo "Avbrutt." >&2
+  exit 130
+}
+
+trap cleanup EXIT
+trap on_signal INT TERM
+
+spinner_chars='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+spinner_len=${#spinner_chars}
+is_tty=0
+if [ -t 2 ]; then
+  is_tty=1
+fi
+
+index=0
+for item in "${items[@]}"; do
+  index=$((index + 1))
+  display_name="${item##*/}"
+  if [ ${#display_name} -gt 35 ]; then
+    display_name="${display_name:0:32}..."
+  fi
+
+  du -sh "$item" >> "$tmp_results" 2>/dev/null &
+  du_pid=$!
+
+  start_ts=$(date +%s)
+  tick=0
+
+  while kill -0 "$du_pid" 2>/dev/null; do
+    if [ "$is_tty" -eq 1 ]; then
+      elapsed=$(( $(date +%s) - start_ts ))
+      spin_idx=$(( tick % spinner_len ))
+      spin_char="${spinner_chars:$spin_idx:1}"
+      if [ "$elapsed" -ge 1 ]; then
+        printf "\r\033[K%s [%d/%d] Skanner %s (%ds)..." "$spin_char" "$index" "$total" "$display_name" "$elapsed" >&2
+      else
+        printf "\r\033[K%s [%d/%d] Skanner %s..." "$spin_char" "$index" "$total" "$display_name" >&2
+      fi
+      tick=$((tick + 1))
+    fi
+    sleep 0.15
+  done
+
+  wait "$du_pid" 2>/dev/null || true
+  du_pid=""
+done
+
+if [ "$is_tty" -eq 1 ]; then
+  printf "\r\033[K" >&2
+fi
+
+if [ "$interrupted" -eq 0 ] && [ -s "$tmp_results" ]; then
+  if [ "$target_dir" = "." ]; then
+    sed 's|\t\./|\t|' "$tmp_results" | sort -hr | head -n "$limit"
+  else
+    sort -hr "$tmp_results" | head -n "$limit"
+  fi
+fi
